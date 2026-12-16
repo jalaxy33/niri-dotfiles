@@ -30,7 +30,6 @@ binds {
     Mod+Slash hotkey-overlay-title="临时终端 Quick Terminal" {spawn "kitty" "--single-instance" "--class" "quickterminal";}
 
 
-
     // ====================================================== 
     // 窗口行为
     // ====================================================== 
@@ -38,6 +37,8 @@ binds {
     // 关闭窗口
     Mod+Q hotkey-overlay-title="关闭窗口 Close focus window" repeat=false { close-window; }
     Mod+MouseMiddle  { close-window; }
+    Mod+Alt+Q hotkey-overlay-title="彻底退出当前应用 Kill focused app" repeat=false { spawn "~/.config/niri/scripts/kill-focused-app"; }
+    Alt+F4 hotkey-overlay-title="强制杀死当前应用 Force kill focused app" repeat=false { spawn "~/.config/niri/scripts/kill-focused-app" "-f"; }
 
     // 切换聚焦
     // super+方向键

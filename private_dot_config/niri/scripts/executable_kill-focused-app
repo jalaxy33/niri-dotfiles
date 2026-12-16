@@ -1,0 +1,89 @@
+#!/bin/sh
+# Kill the focused niri window's whole app:
+#   - stop/kill its dedicated systemd scope (Flatpak, niri-spawned, Chromium)
+#   - otherwise kill the app process tree rooted at the app's main process
+# Usage: kill-focused-app [-f|--force] [-n|--dry-run]
+force=false
+dry=false
+for arg in "$@"; do
+  case "$arg" in
+    -f|--force) force=true ;;
+    -n|--dry-run) dry=true ;;
+    *) echo "usage: kill-focused-app [-f|--force] [-n|--dry-run]" >&2; exit 2 ;;
+  esac
+done
+
+pid=$(niri msg --json focused-window 2>/dev/null | jq -r '.pid // empty')
+[ -n "$pid" ] || exit 0
+
+# XWayland windows report the Xwayland server as pid; get the real client pid.
+comm=$(cat "/proc/$pid/comm" 2>/dev/null)
+case "$comm" in
+  [xX][wW]ayland*)
+    wid=$(xprop -root -notype _NET_ACTIVE_WINDOW 2>/dev/null | grep -oE '0x[0-9a-fA-F]+' | head -n1)
+    [ -n "$wid" ] && pid=$(xprop -id "$wid" -notype _NET_WM_PID 2>/dev/null | grep -oE '[0-9]+' | head -n1)
+    [ -n "$pid" ] || exit 1
+    ;;
+esac
+
+# Walk up to the app's main process, stopping before shells/systemd/niri.
+# Check the PARENT's comm before adopting it, so root never becomes systemd/niri.
+root=$pid
+cur=$pid
+while :; do
+  line=$(cat "/proc/$cur/stat" 2>/dev/null) || break
+  ppid=$(printf '%s\n' "$line" | sed 's/.*) //' | awk '{print $2}')
+  [ -n "$ppid" ] || break
+  case "$ppid" in 0|1) break ;; esac
+  ppcomm=$(cat "/proc/$ppid/comm" 2>/dev/null)
+  case "$ppcomm" in
+    systemd|niri|dms|bash|zsh|fish|sh|dash|tmux|screen|xwayland*|Xwayland|sshd|login|init|sway|hyprland) break ;;
+  esac
+  root=$ppid
+  cur=$ppid
+done
+
+cgroup=$(cat "/proc/$root/cgroup" 2>/dev/null)
+scope=$(printf '%s\n' "$cgroup" | sed -n 's|.*/\([^/]*\.scope\)$|\1|p' | head -n1)
+
+# Safety: only ever touch processes under the user app.slice. Never the
+# compositor, the systemd user manager, or the login session.
+case "$cgroup" in
+  */app.slice/*) ;;
+  *) echo "refusing: root pid $root is outside app.slice ($cgroup)" >&2; exit 1 ;;
+esac
+
+kill_tree() {
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    kill_tree "$child"
+  done
+  if [ "$force" = true ]; then
+    kill -9 "$1" 2>/dev/null
+  else
+    kill "$1" 2>/dev/null
+  fi
+}
+
+case "$scope" in
+  app-flatpak-*.scope|*-"$root".scope|*-"$pid".scope)
+    if [ "$dry" = true ]; then
+      echo "would stop scope: $scope (root=$root pid=$pid force=$force)"
+      exit 0
+    fi
+    if [ "$force" = true ]; then
+      systemctl --user kill --kill-whom=all --signal=SIGKILL "$scope" 2>/dev/null
+    else
+      systemctl --user kill --kill-whom=all --signal=SIGTERM "$scope" 2>/dev/null
+      sleep 1
+      systemctl --user kill --kill-whom=all --signal=SIGKILL "$scope" 2>/dev/null
+    fi
+    systemctl --user stop "$scope" >/dev/null 2>&1
+    ;;
+  *)
+    if [ "$dry" = true ]; then
+      echo "would kill tree: root=$root ($(cat "/proc/$root/comm" 2>/dev/null)) pid=$pid scope=$scope force=$force"
+      exit 0
+    fi
+    kill_tree "$root"
+    ;;
+esac
